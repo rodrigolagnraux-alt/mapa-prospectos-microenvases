@@ -13,6 +13,7 @@
 <title>Mapa de Prospectos</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   :root { --red: #D42E2E; --dark: #16161A; --paper: #F5F1EC; --ink: #232323; --muted: #6b6b6b; }
@@ -106,7 +107,7 @@
   .btn-danger { background: #FBEAEA; color: var(--red); }
   .btn-danger:hover { background: #f5d5d5; }
 
-  #onboarding { position: fixed; inset: 0; background: var(--paper); z-index: 2000; overflow-y: auto; display: flex; align-items: flex-start; justify-content: center; padding: 32px 16px; }
+  #onboarding, #auth-screen { position: fixed; inset: 0; background: var(--paper); z-index: 2000; overflow-y: auto; display: flex; align-items: flex-start; justify-content: center; padding: 32px 16px; }
   .onboarding-card { max-width: 480px; width: 100%; background: white; border-radius: 14px; padding: 28px 24px; box-shadow: 0 10px 40px rgba(0,0,0,0.1); }
   .onboarding-card h1 { font-size: 20px; margin-bottom: 6px; }
   .onboarding-card .sub { font-size: 12px; color: var(--muted); margin-bottom: 24px; line-height: 1.5; }
@@ -152,7 +153,32 @@
 </head>
 <body>
 
-<div id="onboarding">
+<div id="auth-screen">
+  <div class="onboarding-card">
+    <h1>🔐 Mapa de Prospectos</h1>
+    <p class="sub" id="auth-sub">Iniciá sesión para acceder a tu mapa. Cada cuenta tiene su propio negocio, prospectos y mensajes — nadie más ve tus datos.</p>
+    <form id="auth-form">
+      <div class="modal-field">
+        <label>Email</label>
+        <input type="email" id="auth-email" required>
+      </div>
+      <div class="modal-field">
+        <label>Contraseña</label>
+        <input type="password" id="auth-password" required minlength="6">
+      </div>
+      <div class="onboarding-status" id="auth-status"></div>
+      <div class="modal-actions">
+        <button type="submit" class="btn-save" id="auth-submit">Iniciar sesión</button>
+      </div>
+    </form>
+    <p style="text-align:center;font-size:12px;margin-top:14px;color:var(--muted);">
+      <span id="auth-toggle-text">¿No tenés cuenta?</span>
+      <a href="#" id="auth-toggle" style="color:var(--red);font-weight:600;">Crear una</a>
+    </p>
+  </div>
+</div>
+
+<div id="onboarding" style="display:none;">
   <div class="onboarding-card">
     <h1>🗺 Armá tu mapa de prospectos</h1>
     <p class="sub">Esto sirve para cualquier rubro: contános de tu negocio y armamos tu plan de ataque comercial por zona, con mensaje de presentación a un clic.</p>
@@ -358,6 +384,7 @@
         <button type="button" class="btn-cancel" id="config-cancel">Cerrar</button>
       </div>
       <div class="modal-actions">
+        <button type="button" class="btn-cancel" id="config-logout">Cerrar sesión</button>
         <button type="button" class="btn-danger" id="config-reset">Borrar todos los datos</button>
       </div>
     </form>
@@ -369,7 +396,10 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./service-worker.js').catch(err => console.log('SW registration failed'));
 }
 
-const STORAGE_KEY = 'mapa_prospectos_data_v2';
+const SUPABASE_URL = 'https://isvliywlfolwisjlfzsa.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlzdmxpeXdsZm9sd2lzamxmenNhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ5Mjg2ODksImV4cCI6MjEwMDUwNDY4OX0.Gw3wHKAj7cD9C78KjMDSUKEc--_O8-ykhWoiqaiQ6UA';
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
 const DEFAULT_PITCH_SELL = `Hola {prospecto} 👋
 
 Te escribo de {empresa} — {rubro}.
@@ -405,36 +435,116 @@ const MODES = {
   comprar: { label: 'Proveedor de insumos', short: 'Proveedor' }
 };
 
-let state = loadState();
+let state = null;
 let map, homeMarker, prospectLayer;
 const markersById = {};
 let currentSort = 'etapa';
 let currentModeFilter = 'all';
 let currentProspectForClose = null;
 let editingProspectId = null;
+let currentUser = null;
+let currentWorkspaceId = null;
+let authMode = 'signin';
 
-function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed.config) return null;
-    if (!parsed.config.pitchTemplateSell) {
-      parsed.config.pitchTemplateSell = parsed.config.pitchTemplate || DEFAULT_PITCH_SELL;
-    }
-    if (!parsed.config.pitchTemplateBuy) {
-      parsed.config.pitchTemplateBuy = DEFAULT_PITCH_BUY;
-    }
-    parsed.prospects.forEach(p => { if (!p.mode) p.mode = 'vender'; });
-    return parsed;
-  } catch (e) {
-    return null;
+function configFromRow(row) {
+  return {
+    businessName: row.business_name,
+    rubro: row.rubro,
+    sellerName: row.seller_name,
+    sellerPhone: row.seller_phone || '',
+    homeAddress: row.home_address,
+    homeLat: row.home_lat,
+    homeLng: row.home_lng,
+    pitchTemplateSell: row.pitch_template_sell,
+    pitchTemplateBuy: row.pitch_template_buy,
+    emailSubjectTemplate: row.email_subject_template,
+    commissionRate: row.commission_rate,
+    tierLabels: row.tier_labels
+  };
+}
+
+function prospectFromRow(row) {
+  return {
+    id: row.id, name: row.name, mode: row.mode, rubro: row.rubro, address: row.address,
+    lat: row.lat, lng: row.lng, km: row.km, tier: row.tier, nota: row.nota,
+    phone: row.phone, email: row.email, instagram: row.instagram, status: row.status,
+    createdAt: row.created_at
+  };
+}
+
+function saleFromRow(row) {
+  return { id: row.id, prospectId: row.prospect_id, prospectName: row.prospect_name, oc: row.oc, monto: row.monto, comision: row.comision, createdAt: row.created_at };
+}
+
+async function loadProspectsAndSales() {
+  const { data: prospects, error: pErr } = await sb.from('prospects').select('*').eq('workspace_id', currentWorkspaceId).order('created_at');
+  if (pErr) { alert('Error cargando prospectos: ' + pErr.message); return; }
+  state.prospects = prospects.map(prospectFromRow);
+  const { data: sales } = await sb.from('sales').select('*').eq('workspace_id', currentWorkspaceId).order('created_at');
+  state.sales = (sales || []).map(saleFromRow);
+}
+
+async function afterLogin() {
+  document.getElementById('auth-screen').style.display = 'none';
+  const { data: ws, error } = await sb.from('workspaces').select('*').eq('owner_id', currentUser.id).maybeSingle();
+  if (error) { alert('Error cargando tu cuenta: ' + error.message); return; }
+  if (!ws) {
+    document.getElementById('ob-pitch').value = DEFAULT_PITCH_SELL;
+    document.getElementById('onboarding').style.display = 'flex';
+  } else {
+    currentWorkspaceId = ws.id;
+    state = { config: configFromRow(ws), prospects: [], sales: [] };
+    await loadProspectsAndSales();
+    initApp();
   }
 }
 
-function saveState() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-}
+document.getElementById('auth-toggle').addEventListener('click', (e) => {
+  e.preventDefault();
+  authMode = authMode === 'signin' ? 'signup' : 'signin';
+  document.getElementById('auth-submit').textContent = authMode === 'signin' ? 'Iniciar sesión' : 'Crear cuenta';
+  document.getElementById('auth-toggle-text').textContent = authMode === 'signin' ? '¿No tenés cuenta?' : '¿Ya tenés cuenta?';
+  document.getElementById('auth-toggle').textContent = authMode === 'signin' ? 'Crear una' : 'Iniciar sesión';
+  document.getElementById('auth-status').textContent = '';
+});
+
+document.getElementById('auth-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const statusEl = document.getElementById('auth-status');
+  const submitBtn = document.getElementById('auth-submit');
+  const email = document.getElementById('auth-email').value.trim();
+  const password = document.getElementById('auth-password').value;
+  submitBtn.disabled = true;
+  statusEl.textContent = 'Un momento...';
+  try {
+    if (authMode === 'signup') {
+      const { data, error } = await sb.auth.signUp({ email, password });
+      if (error) throw error;
+      if (!data.session) {
+        statusEl.textContent = '✓ Cuenta creada. Revisá tu email para confirmarla y después iniciá sesión.';
+        submitBtn.disabled = false;
+        return;
+      }
+      currentUser = data.user;
+    } else {
+      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      currentUser = data.user;
+    }
+    await afterLogin();
+  } catch (err) {
+    statusEl.textContent = '⚠ ' + err.message;
+    submitBtn.disabled = false;
+  }
+});
+
+(async () => {
+  const { data: { session } } = await sb.auth.getSession();
+  if (session) {
+    currentUser = session.user;
+    await afterLogin();
+  }
+})();
 
 function esc(str) {
   return String(str == null ? '' : str)
@@ -476,8 +586,6 @@ function messageVars(p) {
 
 /* ---------- Onboarding ---------- */
 
-document.getElementById('ob-pitch').value = DEFAULT_PITCH_SELL;
-
 document.getElementById('onboarding-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const statusEl = document.getElementById('onboarding-status');
@@ -487,25 +595,25 @@ document.getElementById('onboarding-form').addEventListener('submit', async (e) 
   submitBtn.disabled = true;
   try {
     const { lat, lng } = await geocodeAddress(address);
-    state = {
-      config: {
-        businessName: document.getElementById('ob-business').value.trim(),
-        rubro: document.getElementById('ob-rubro').value.trim(),
-        sellerName: document.getElementById('ob-seller').value.trim(),
-        sellerPhone: document.getElementById('ob-phone').value.trim(),
-        homeAddress: address,
-        homeLat: lat,
-        homeLng: lng,
-        pitchTemplateSell: document.getElementById('ob-pitch').value,
-        pitchTemplateBuy: DEFAULT_PITCH_BUY,
-        emailSubjectTemplate: DEFAULT_SUBJECT,
-        commissionRate: 0,
-        tierLabels: [...DEFAULT_TIER_LABELS]
-      },
-      prospects: [],
-      sales: []
+    const payload = {
+      owner_id: currentUser.id,
+      business_name: document.getElementById('ob-business').value.trim(),
+      rubro: document.getElementById('ob-rubro').value.trim(),
+      seller_name: document.getElementById('ob-seller').value.trim(),
+      seller_phone: document.getElementById('ob-phone').value.trim(),
+      home_address: address,
+      home_lat: lat,
+      home_lng: lng,
+      pitch_template_sell: document.getElementById('ob-pitch').value,
+      pitch_template_buy: DEFAULT_PITCH_BUY,
+      email_subject_template: DEFAULT_SUBJECT,
+      commission_rate: 0,
+      tier_labels: DEFAULT_TIER_LABELS
     };
-    saveState();
+    const { data: ws, error } = await sb.from('workspaces').insert(payload).select().single();
+    if (error) throw error;
+    currentWorkspaceId = ws.id;
+    state = { config: configFromRow(ws), prospects: [], sales: [] };
     document.getElementById('onboarding').style.display = 'none';
     initApp();
   } catch (err) {
@@ -513,13 +621,6 @@ document.getElementById('onboarding-form').addEventListener('submit', async (e) 
     submitBtn.disabled = false;
   }
 });
-
-/* ---------- App bootstrap ---------- */
-
-if (state) {
-  document.getElementById('onboarding').style.display = 'none';
-  initApp();
-}
 
 function initApp() {
   document.getElementById('header-business').textContent = state.config.businessName;
@@ -582,12 +683,15 @@ function renderTierList() {
   }
 }
 
-function renameTier(num) {
+async function renameTier(num) {
   const current = state.config.tierLabels[num - 1];
   const next = prompt('Nombre de la etapa ' + num + ':', current);
   if (next && next.trim()) {
-    state.config.tierLabels[num - 1] = next.trim();
-    saveState();
+    const labels = [...state.config.tierLabels];
+    labels[num - 1] = next.trim();
+    const { error } = await sb.from('workspaces').update({ tier_labels: labels }).eq('id', currentWorkspaceId);
+    if (error) { alert('Error: ' + error.message); return; }
+    state.config.tierLabels = labels;
     renderTierList();
     renderMarkers();
     renderList();
@@ -796,17 +900,15 @@ document.getElementById('prospect-form').addEventListener('submit', async (e) =>
     };
 
     if (editingProspectId) {
-      const p = state.prospects.find(x => x.id === editingProspectId);
-      Object.assign(p, data);
+      const { data: updated, error } = await sb.from('prospects').update(data).eq('id', editingProspectId).select().single();
+      if (error) throw error;
+      const idx = state.prospects.findIndex(x => x.id === editingProspectId);
+      state.prospects[idx] = prospectFromRow(updated);
     } else {
-      state.prospects.push({
-        id: crypto.randomUUID(),
-        status: 'pendiente',
-        createdAt: new Date().toISOString(),
-        ...data
-      });
+      const { data: inserted, error } = await sb.from('prospects').insert({ ...data, workspace_id: currentWorkspaceId, status: 'pendiente' }).select().single();
+      if (error) throw error;
+      state.prospects.push(prospectFromRow(inserted));
     }
-    saveState();
     renderTierList();
     renderMarkers();
     renderList();
@@ -819,12 +921,13 @@ document.getElementById('prospect-form').addEventListener('submit', async (e) =>
   }
 });
 
-function deleteProspect(id) {
+async function deleteProspect(id) {
   const p = state.prospects.find(x => x.id === id);
   if (!p) return;
   if (!confirm('¿Eliminar "' + p.name + '" de tu mapa?')) return;
+  const { error } = await sb.from('prospects').delete().eq('id', id);
+  if (error) { alert('Error: ' + error.message); return; }
   state.prospects = state.prospects.filter(x => x.id !== id);
-  saveState();
   renderTierList();
   renderMarkers();
   renderList();
@@ -832,11 +935,12 @@ function deleteProspect(id) {
 
 /* ---------- Status & sales ---------- */
 
-function updateStatus(id, status) {
+async function updateStatus(id, status) {
   const p = state.prospects.find(x => x.id === id);
   if (!p) return;
+  const { error } = await sb.from('prospects').update({ status }).eq('id', id);
+  if (error) { alert('Error: ' + error.message); return; }
   p.status = status;
-  saveState();
   renderList();
   refreshOpenPopup(id);
   if (status === 'cerrado') openCloseModal(id);
@@ -850,7 +954,7 @@ function openCloseModal(id) {
   document.getElementById('modal').classList.add('active');
 }
 
-document.getElementById('modal-save').addEventListener('click', () => {
+document.getElementById('modal-save').addEventListener('click', async () => {
   const oc = document.getElementById('modal-oc').value.trim();
   const monto = document.getElementById('modal-monto').value.trim();
   if (!oc || !monto) { alert('Completá referencia y monto'); return; }
@@ -858,14 +962,19 @@ document.getElementById('modal-save').addEventListener('click', () => {
   const rate = parseFloat(state.config.commissionRate) || 0;
   const comision = rate > 0 ? (parseFloat(monto) * rate / 100).toFixed(2) : null;
 
-  state.sales.push({
-    id: crypto.randomUUID(),
-    prospectId: currentProspectForClose.id,
-    prospectName: currentProspectForClose.name,
-    oc, monto, comision,
-    createdAt: new Date().toISOString()
-  });
-  saveState();
+  const { error: upErr } = await sb.from('prospects').update({ status: 'cerrado' }).eq('id', currentProspectForClose.id);
+  if (upErr) { alert('Error: ' + upErr.message); return; }
+
+  const { data: sale, error: saleErr } = await sb.from('sales').insert({
+    workspace_id: currentWorkspaceId,
+    prospect_id: currentProspectForClose.id,
+    prospect_name: currentProspectForClose.name,
+    oc, monto, comision
+  }).select().single();
+  if (saleErr) { alert('Error: ' + saleErr.message); return; }
+
+  currentProspectForClose.status = 'cerrado';
+  state.sales.push(saleFromRow(sale));
 
   let msg = `✓ Venta registrada\n\nProspecto: ${currentProspectForClose.name}\nReferencia: ${oc}\nMonto: $${monto}`;
   if (comision) msg += `\nComisión (${rate}%): $${comision}`;
@@ -875,22 +984,27 @@ document.getElementById('modal-save').addEventListener('click', () => {
   renderList();
 });
 
-document.getElementById('modal-cancel').addEventListener('click', () => {
+document.getElementById('modal-cancel').addEventListener('click', async () => {
   document.getElementById('modal').classList.remove('active');
+  const { error } = await sb.from('prospects').update({ status: 'cotizado' }).eq('id', currentProspectForClose.id);
+  if (error) { alert('Error: ' + error.message); return; }
   currentProspectForClose.status = 'cotizado';
-  saveState();
   renderList();
 });
 
 /* ---------- Contacts & messaging ---------- */
 
-function saveContacts(id) {
+async function saveContacts(id) {
   const p = state.prospects.find(x => x.id === id);
   if (!p) return;
-  p.phone = document.getElementById(`contact-phone-${id}`).value.trim();
-  p.email = document.getElementById(`contact-email-${id}`).value.trim();
-  p.instagram = document.getElementById(`contact-ig-${id}`).value.trim();
-  saveState();
+  const phone = document.getElementById(`contact-phone-${id}`).value.trim();
+  const email = document.getElementById(`contact-email-${id}`).value.trim();
+  const instagram = document.getElementById(`contact-ig-${id}`).value.trim();
+  const { error } = await sb.from('prospects').update({ phone, email, instagram }).eq('id', id);
+  if (error) { alert('Error: ' + error.message); return; }
+  p.phone = phone;
+  p.email = email;
+  p.instagram = instagram;
   refreshOpenPopup(id);
   alert('✓ Contactos guardados');
 }
@@ -997,21 +1111,42 @@ document.getElementById('config-form').addEventListener('submit', async (e) => {
       const geo = await geocodeAddress(address);
       lat = geo.lat; lng = geo.lng;
     }
-    state.config.businessName = document.getElementById('cf-business').value.trim();
-    state.config.rubro = document.getElementById('cf-rubro').value.trim();
-    state.config.sellerName = document.getElementById('cf-seller').value.trim();
-    state.config.sellerPhone = document.getElementById('cf-phone').value.trim();
-    state.config.homeAddress = address;
-    state.config.homeLat = lat;
-    state.config.homeLng = lng;
-    state.config.pitchTemplateSell = document.getElementById('cf-pitch').value;
-    state.config.pitchTemplateBuy = document.getElementById('cf-pitch-buy').value;
-    state.config.emailSubjectTemplate = document.getElementById('cf-subject').value.trim() || DEFAULT_SUBJECT;
-    state.config.commissionRate = parseFloat(document.getElementById('cf-commission').value) || 0;
+    const newConfig = {
+      businessName: document.getElementById('cf-business').value.trim(),
+      rubro: document.getElementById('cf-rubro').value.trim(),
+      sellerName: document.getElementById('cf-seller').value.trim(),
+      sellerPhone: document.getElementById('cf-phone').value.trim(),
+      homeAddress: address,
+      homeLat: lat,
+      homeLng: lng,
+      pitchTemplateSell: document.getElementById('cf-pitch').value,
+      pitchTemplateBuy: document.getElementById('cf-pitch-buy').value,
+      emailSubjectTemplate: document.getElementById('cf-subject').value.trim() || DEFAULT_SUBJECT,
+      commissionRate: parseFloat(document.getElementById('cf-commission').value) || 0
+    };
 
-    state.prospects.forEach(p => { p.km = haversineKm(lat, lng, p.lat, p.lng); });
+    const { error: wsErr } = await sb.from('workspaces').update({
+      business_name: newConfig.businessName,
+      rubro: newConfig.rubro,
+      seller_name: newConfig.sellerName,
+      seller_phone: newConfig.sellerPhone,
+      home_address: newConfig.homeAddress,
+      home_lat: newConfig.homeLat,
+      home_lng: newConfig.homeLng,
+      pitch_template_sell: newConfig.pitchTemplateSell,
+      pitch_template_buy: newConfig.pitchTemplateBuy,
+      email_subject_template: newConfig.emailSubjectTemplate,
+      commission_rate: newConfig.commissionRate
+    }).eq('id', currentWorkspaceId);
+    if (wsErr) throw wsErr;
 
-    saveState();
+    Object.assign(state.config, newConfig);
+
+    await Promise.all(state.prospects.map(p => {
+      p.km = haversineKm(lat, lng, p.lat, p.lng);
+      return sb.from('prospects').update({ km: p.km }).eq('id', p.id);
+    }));
+
     initApp();
     document.getElementById('config-modal').classList.remove('active');
   } catch (err) {
@@ -1021,9 +1156,15 @@ document.getElementById('config-form').addEventListener('submit', async (e) => {
   }
 });
 
-document.getElementById('config-reset').addEventListener('click', () => {
+document.getElementById('config-logout').addEventListener('click', async () => {
+  await sb.auth.signOut();
+  location.reload();
+});
+
+document.getElementById('config-reset').addEventListener('click', async () => {
   if (!confirm('¿Borrar todos los datos (negocio, prospectos y ventas) y volver a empezar? Esta acción no se puede deshacer.')) return;
-  localStorage.removeItem(STORAGE_KEY);
+  const { error } = await sb.from('workspaces').delete().eq('id', currentWorkspaceId);
+  if (error) { alert('Error: ' + error.message); return; }
   location.reload();
 });
 
@@ -1047,13 +1188,26 @@ document.getElementById('import-file').addEventListener('change', (e) => {
   const file = e.target.files[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = (ev) => {
+  reader.onload = async (ev) => {
     try {
       const parsed = JSON.parse(ev.target.result);
       if (!parsed.config || !Array.isArray(parsed.prospects)) throw new Error('El archivo no tiene el formato esperado');
-      state = parsed;
-      saveState();
-      location.reload();
+      const rows = parsed.prospects.map(p => ({
+        workspace_id: currentWorkspaceId,
+        name: p.name, mode: p.mode || 'vender', rubro: p.rubro || '', address: p.address || '',
+        lat: p.lat, lng: p.lng, km: p.km || 0, tier: p.tier || 3, nota: p.nota || '',
+        phone: p.phone || '', email: p.email || '', instagram: p.instagram || '',
+        status: p.status || 'pendiente'
+      }));
+      if (rows.length) {
+        const { error } = await sb.from('prospects').insert(rows);
+        if (error) throw error;
+      }
+      await loadProspectsAndSales();
+      renderTierList();
+      renderMarkers();
+      renderList();
+      alert('✓ Prospectos importados');
     } catch (err) {
       alert('No se pudo importar el archivo: ' + err.message);
     }
