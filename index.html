@@ -132,6 +132,12 @@
   .popup-contact-box { font-size: 10px; margin: 8px 0; border: 1px solid #ddd; padding: 8px; border-radius: 4px; }
   .popup-contact-box input { width: 100%; padding: 4px; font-size: 9px; border: 1px solid #ccc; border-radius: 3px; margin-bottom: 4px; }
   .popup-contact-box button { width: 100%; padding: 4px; background: #2E5FD4; color: white; border: none; border-radius: 3px; font-size: 9px; font-weight: 700; cursor: pointer; }
+  .popup-contact-box .investigate-btn { background: #6b6b6b; margin-bottom: 6px; }
+  .verified-row { display: flex; align-items: center; gap: 6px; font-size: 9px; margin-top: 6px; cursor: pointer; user-select: none; }
+  .verified-badge { display: inline-block; font-size: 8px; font-weight: 700; padding: 1px 6px; border-radius: 8px; margin-left: 4px; }
+  .verified-yes { background: #E2F0E5; color: #2E8B57; }
+  .verified-no { background: #FFF6DD; color: #a67c00; }
+  .rname .verified-check { color: #2E8B57; font-weight: 700; margin-left: 2px; }
 
   @media (min-width: 768px) {
     header { padding: 16px 24px; }
@@ -468,7 +474,7 @@ function prospectFromRow(row) {
     id: row.id, name: row.name, mode: row.mode, rubro: row.rubro, address: row.address,
     lat: row.lat, lng: row.lng, km: row.km, tier: row.tier, nota: row.nota,
     phone: row.phone, email: row.email, instagram: row.instagram, status: row.status,
-    createdAt: row.created_at
+    contactVerified: row.contact_verified, createdAt: row.created_at
   };
 }
 
@@ -756,11 +762,18 @@ function popupHtml(id) {
     <div class="popup-km">🗺 ≈ ${p.km} km (línea recta)</div>
     ${p.nota ? `<div class="popup-nota">${esc(p.nota)}</div>` : ''}
     <div class="popup-contact-box">
-      <div style="margin-bottom:6px;"><strong>Contactos:</strong></div>
+      <div style="margin-bottom:6px;"><strong>Contactos:</strong>
+        <span class="verified-badge ${p.contactVerified ? 'verified-yes' : 'verified-no'}">${p.contactVerified ? '✓ Verificado' : '⚠ Sin verificar'}</span>
+      </div>
+      <button class="investigate-btn" data-action="investigate-contact" data-id="${p.id}">🔍 Investigar contacto</button>
       <input type="text" id="contact-phone-${p.id}" placeholder="WhatsApp" value="${esc(p.phone || '')}">
       <input type="text" id="contact-email-${p.id}" placeholder="Email" value="${esc(p.email || '')}">
       <input type="text" id="contact-ig-${p.id}" placeholder="Instagram (@usuario)" value="${esc(p.instagram || '')}">
       <button data-action="save-contacts" data-id="${p.id}">Guardar contactos</button>
+      <label class="verified-row">
+        <input type="checkbox" data-action="toggle-verified" data-id="${p.id}" ${p.contactVerified ? 'checked' : ''}>
+        Marcar contacto como verificado
+      </label>
     </div>
     <div class="popup-actions">
       ${actionButtons || '<div style="font-size:10px;color:#999;">Agregá contactos para ver opciones</div>'}
@@ -817,7 +830,7 @@ function renderList() {
     row.dataset.id = p.id;
     row.innerHTML = `
       <div class="dot" style="background:${t.color}"></div>
-      <div class="rname">${esc(p.name)}<span class="mode-tag mode-${p.mode}">${modeInfo.short}</span><span class="status-tag status-${p.status}">${p.status}</span></div>
+      <div class="rname">${esc(p.name)}${p.contactVerified ? '<span class="verified-check" title="Contacto verificado">✓</span>' : ''}<span class="mode-tag mode-${p.mode}">${modeInfo.short}</span><span class="status-tag status-${p.status}">${p.status}</span></div>
       <div class="rkm">${p.km} km</div>
     `;
     listEl.appendChild(row);
@@ -1016,6 +1029,23 @@ async function saveContacts(id) {
   alert('✓ Contactos guardados');
 }
 
+function investigateContact(id) {
+  const p = state.prospects.find(x => x.id === id);
+  if (!p) return;
+  const query = `${p.name} ${p.address || ''} teléfono contacto`.trim();
+  window.open(`https://www.google.com/search?q=${encodeURIComponent(query)}`, '_blank');
+}
+
+async function toggleVerified(id, checked) {
+  const p = state.prospects.find(x => x.id === id);
+  if (!p) return;
+  const { error } = await sb.from('prospects').update({ contact_verified: checked }).eq('id', id);
+  if (error) { alert('Error: ' + error.message); return; }
+  p.contactVerified = checked;
+  refreshOpenPopup(id);
+  renderList();
+}
+
 function pitchTemplateFor(p) {
   return p.mode === 'comprar' ? state.config.pitchTemplateBuy : state.config.pitchTemplateSell;
 }
@@ -1059,6 +1089,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'save-contacts': saveContacts(id); break;
+    case 'investigate-contact': investigateContact(id); break;
     case 'send-whatsapp': sendWhatsApp(id); break;
     case 'send-email': sendEmail(id); break;
     case 'open-instagram': openInstagram(id); break;
@@ -1069,8 +1100,10 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('change', (e) => {
-  const el = e.target.closest('[data-action="update-status"]');
-  if (el) updateStatus(el.dataset.id, el.value);
+  const statusEl = e.target.closest('[data-action="update-status"]');
+  if (statusEl) { updateStatus(statusEl.dataset.id, statusEl.value); return; }
+  const verifiedEl = e.target.closest('[data-action="toggle-verified"]');
+  if (verifiedEl) toggleVerified(verifiedEl.dataset.id, verifiedEl.checked);
 });
 
 /* ---------- Sidebar / overlay toggles ---------- */
@@ -1204,7 +1237,7 @@ document.getElementById('import-file').addEventListener('change', (e) => {
         name: p.name, mode: p.mode || 'vender', rubro: p.rubro || '', address: p.address || '',
         lat: p.lat, lng: p.lng, km: p.km || 0, tier: p.tier || 3, nota: p.nota || '',
         phone: p.phone || '', email: p.email || '', instagram: p.instagram || '',
-        status: p.status || 'pendiente'
+        status: p.status || 'pendiente', contact_verified: p.contactVerified || false
       }));
       if (rows.length) {
         const { error } = await sb.from('prospects').insert(rows);
