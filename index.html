@@ -485,9 +485,16 @@ async function loadProspectsAndSales() {
 }
 
 async function afterLogin() {
-  document.getElementById('auth-screen').style.display = 'none';
   const { data: ws, error } = await sb.from('workspaces').select('*').eq('owner_id', currentUser.id).maybeSingle();
-  if (error) { alert('Error cargando tu cuenta: ' + error.message); return; }
+  if (error) {
+    await sb.auth.signOut();
+    currentUser = null;
+    document.getElementById('auth-status').textContent = '⚠ Tu sesión expiró. Iniciá sesión de nuevo.';
+    document.getElementById('auth-screen').style.display = 'flex';
+    document.getElementById('onboarding').style.display = 'none';
+    return;
+  }
+  document.getElementById('auth-screen').style.display = 'none';
   if (!ws) {
     document.getElementById('ob-pitch').value = DEFAULT_PITCH_SELL;
     document.getElementById('onboarding').style.display = 'flex';
